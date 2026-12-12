@@ -1,0 +1,16 @@
+# SwiftPM build artifacts
+.build/
+build/
+*.app/
+*.log
+.DS_Store
+
+# Local verification assets (screenshots of the developer's desktop)
+preview/
+*backup*/
+
+# Local secrets & cookies (never commit)
+*cookie*
+*oauth*
+*auth.json
+*.env
