@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 /// Headless verification of everything that does not need Screen Recording
 /// permission: PNG encoding, clipboard round-trip, file naming, directory
@@ -42,6 +43,17 @@ enum SelfTest {
         let readBack = pasteboard.data(forType: .png)
         let hasTIFF = pasteboard.data(forType: .tiff) != nil
         check("clipboard write (png)", copied && readBack != nil, "png=\(readBack?.count ?? 0) bytes, tiff=\(hasTIFF)")
+
+        // 4b. Clipboard compatibility: sync tools need a real file reference,
+        //     and an empty payload must never be reported as a success.
+        let fileRef = pasteboard.propertyList(forType: .fileURL) as? String
+        let companion = FileStore.shared.clipboardFileURL
+        let companionSize = (try? FileManager.default.attributesOfItem(atPath: companion.path)[.size] as? NSNumber)?.intValue ?? 0
+        check("clipboard publishes a file URL", fileRef?.hasPrefix("file://") == true, fileRef ?? "nil")
+        check("clipboard companion file has real bytes", companionSize == png.count, "\(companionSize) bytes")
+        check("clipboard read-back is non-empty", (readBack?.count ?? 0) == png.count)
+        check("empty PNG is rejected, not copied", ClipboardService.copy(pngData: Data()) == false)
+        check("clipboard still valid after rejected write", (pasteboard.data(forType: .png)?.count ?? 0) > 0)
 
         // 5. Save with timestamped filename + collision handling
         do {
@@ -168,13 +180,71 @@ enum SelfTest {
         //    tool switching and event conflicts, verified without NSEvents.
         gestureChecks()
 
-        // 16. Permission state (informational)
+        // 16. Menu shortcut display + hotkey suspension policy
+        menuAndSettingsChecks()
+
+        // 17. Permission state (informational)
         let granted = ScreenPermission.isGranted
         print(granted ? "INFO  Screen Recording: granted" : "INFO  Screen Recording: NOT granted (manual approval required)")
 
         print("-------------------")
         print(failures == 0 ? "RESULT: all checks passed" : "RESULT: \(failures) check(s) failed")
         return failures == 0 ? 0 : 1
+    }
+
+    // MARK: - Menu shortcuts & hotkey suspension
+
+    private static func keyEvent(_ keyCode: Int, _ flags: NSEvent.ModifierFlags) -> NSEvent? {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: UInt16(keyCode)
+        )
+    }
+
+    private static func menuAndSettingsChecks() {
+        // Menu items must follow the *current* preference, not launch values.
+        let item = NSMenuItem(title: "区域截图", action: nil, keyEquivalent: "")
+        AppDelegate.applyHotKey(Preferences.defaultRegion, title: "区域截图", to: item)
+        check("menu shows the default region shortcut",
+              item.keyEquivalent == "2" && item.keyEquivalentModifierMask == [.control, .shift],
+              "keyEquivalent=\(item.keyEquivalent)")
+
+        let custom = HotKeyCombo(keyCode: UInt32(kVK_ANSI_7),
+                                 carbonModifiers: UInt32(controlKey) | UInt32(optionKey))
+        AppDelegate.applyHotKey(custom, title: "区域截图", to: item)
+        check("menu follows a changed shortcut",
+              item.keyEquivalent == "7" && item.keyEquivalentModifierMask == [.control, .option]
+                && item.title == "区域截图",
+              "\(custom.displayString) -> \(item.keyEquivalent)")
+
+        let f5 = HotKeyCombo(keyCode: UInt32(kVK_F5), carbonModifiers: UInt32(controlKey))
+        AppDelegate.applyHotKey(f5, title: "区域截图", to: item)
+        check("F-key shortcut stays readable in the menu title",
+              item.keyEquivalent.isEmpty && item.title.contains("⌃F5"), item.title)
+
+        // While the menu tracks, Carbon hotkeys are silent; matching is local.
+        if let event = keyEvent(kVK_ANSI_2, [.control, .shift]) {
+            check("open-menu monitor matches the region combo", Preferences.defaultRegion.matches(event))
+            check("open-menu monitor ignores other combos", !Preferences.defaultFullScreen.matches(event))
+        } else {
+            check("open-menu monitor event construction", false)
+        }
+        if let plain = keyEvent(kVK_ANSI_2, []) {
+            check("shortcut without modifiers never matches", !Preferences.defaultRegion.matches(plain))
+        }
+
+        // Settings window: opening it must not suspend hotkeys; only recording does.
+        let model = SettingsModel()
+        var transitions: [Bool] = []
+        model.onRecordingChange = { transitions.append($0) }
+        check("settings model starts idle", model.isRecording == false)
+        model.recordingChanged(true)
+        check("recording suspends hotkeys", model.isRecording && transitions == [true])
+        model.recordingChanged(false)
+        check("leaving the recorder restores hotkeys", !model.isRecording && transitions == [true, false])
+        let controller = SettingsWindowController()
+        check("settings window opens without recording", controller.isRecording == false)
     }
 
     // MARK: - Helpers

@@ -10,9 +10,16 @@ final class HotKeyRecorderView: NSView {
         didSet { needsDisplay = true }
     }
     var onCapture: ((HotKeyCombo) -> Void)?
+    /// Global hotkeys are released only while this is true, so the recorder can
+    /// hear combinations that are currently registered.
+    var onRecordingChange: ((Bool) -> Void)?
 
     private var isRecording = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard oldValue != isRecording else { return }
+            needsDisplay = true
+            onRecordingChange?(isRecording)
+        }
     }
 
     init(combo: HotKeyCombo) {
@@ -92,16 +99,19 @@ final class HotKeyRecorderView: NSView {
 struct HotKeyRecorder: NSViewRepresentable {
     let combo: HotKeyCombo
     let onCapture: (HotKeyCombo) -> Void
+    let onRecordingChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> HotKeyRecorderView {
         let view = HotKeyRecorderView(combo: combo)
         view.onCapture = onCapture
+        view.onRecordingChange = onRecordingChange
         return view
     }
 
     func updateNSView(_ nsView: HotKeyRecorderView, context: Context) {
         nsView.combo = combo
         nsView.onCapture = onCapture
+        nsView.onRecordingChange = onRecordingChange
     }
 }
 
@@ -116,6 +126,14 @@ final class SettingsModel: ObservableObject {
 
     /// Called after any change so the app can re-register hotkeys.
     var onApply: (() -> [HotKeyManager.Failure])?
+    /// True only while a recorder field is listening for a new combination.
+    private(set) var isRecording = false
+    var onRecordingChange: ((Bool) -> Void)?
+
+    func recordingChanged(_ recording: Bool) {
+        isRecording = recording
+        onRecordingChange?(recording)
+    }
 
     init() {
         let prefs = Preferences.shared
@@ -193,7 +211,7 @@ struct SettingsView: View {
             row(title: "窗口截图", combo: model.window, onCapture: model.setWindow)
             row(title: "全屏截图", combo: model.fullScreen, onCapture: model.setFullScreen)
 
-            Text("点击右侧方框后按下新的组合键；按 Esc 放弃。")
+            Text("点击右侧方框后按下新的组合键；按 Esc 放弃。仅在录制时暂停全局快捷键，窗口打开也可截图。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -244,7 +262,9 @@ struct SettingsView: View {
         HStack {
             Text(title)
                 .frame(width: 88, alignment: .leading)
-            HotKeyRecorder(combo: combo, onCapture: onCapture)
+            HotKeyRecorder(combo: combo, onCapture: onCapture) { recording in
+                model.recordingChanged(recording)
+            }
             Spacer()
         }
     }
@@ -256,16 +276,20 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let model = SettingsModel()
 
-    /// Called when the window appears — the app suspends global hotkeys so the
-    /// recorder can capture combinations that are already registered.
-    var onOpen: (() -> Void)?
+    /// Called when a recorder field starts / stops listening. Opening the
+    /// window alone no longer suspends global hotkeys.
+    var onRecordingChange: ((Bool) -> Void)?
     /// Called when the window closes — the app restores global hotkeys.
     var onClosed: (() -> Void)?
 
     var isVisible: Bool { window?.isVisible ?? false }
+    var isRecording: Bool { model.isRecording }
 
     func show(onApply: @escaping () -> [HotKeyManager.Failure]) {
         model.onApply = onApply
+        model.onRecordingChange = { [weak self] recording in
+            self?.onRecordingChange?(recording)
+        }
 
         if window == nil {
             let hosting = NSHostingView(rootView: SettingsView(model: model) { [weak self] in
@@ -287,7 +311,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         window?.setContentSize(NSSize(width: 440, height: 396))
-        onOpen?()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }

@@ -27,6 +27,31 @@ struct HotKeyCombo: Codable, Equatable {
 
     var hasModifier: Bool { carbonModifiers != 0 }
 
+    /// NSMenuItem key equivalent. Empty for keys AppKit cannot express as a
+    /// single character (F-keys, arrows, Return…); those are matched by the
+    /// local event monitor while the status menu is open instead.
+    var menuKeyEquivalent: String {
+        guard let name = KeyNames.name(for: UInt16(keyCode)), name.count == 1 else { return "" }
+        return name.lowercased()
+    }
+
+    var menuModifierFlags: NSEvent.ModifierFlags {
+        var flags: NSEvent.ModifierFlags = []
+        if carbonModifiers & UInt32(controlKey) != 0 { flags.insert(.control) }
+        if carbonModifiers & UInt32(optionKey) != 0 { flags.insert(.option) }
+        if carbonModifiers & UInt32(shiftKey) != 0 { flags.insert(.shift) }
+        if carbonModifiers & UInt32(cmdKey) != 0 { flags.insert(.command) }
+        return flags
+    }
+
+    /// Matches a key-down event against this combo, whatever the key is.
+    /// Used while the status menu is tracking: Carbon hotkey events are not
+    /// delivered during menu tracking, so the menu needs its own matching.
+    func matches(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        return HotKeyCombo(event: event) == self
+    }
+
     var displayString: String {
         var parts: [String] = []
         if carbonModifiers & UInt32(controlKey) != 0 { parts.append("⌃") }

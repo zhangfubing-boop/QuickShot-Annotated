@@ -1,4 +1,4 @@
-# QuickShot 标注版 (v1.1.0)
+# QuickShot 标注版 (v1.1.1)
 
 轻量级原生 macOS 菜单栏截图与标注工具。Swift + SwiftUI/AppKit 编写，零第三方依赖，面向 Apple Silicon，截图调用系统自带的 `/usr/sbin/screencapture`。
 
@@ -6,7 +6,9 @@
 
 ## 功能概览
 
-- **三种截图模式**：区域 `⌃⇧2`、窗口 `⌃⇧4`、全屏 `⌃⇧3`；全局 Carbon 热键，菜单栏常驻。
+- **三种截图模式**：区域 `⌃⇧2`、窗口 `⌃⇧4`、全屏 `⌃⇧3`（默认，可在设置中修改）；全局 Carbon 热键，菜单栏常驻，菜单里的快捷键显示始终跟随当前设置。
+- **菜单与设置窗口不挡截图**：菜单打开时按快捷键照样触发（菜单项 key equivalent + 本地事件监听）；设置窗口仅在录制框监听新组合时才暂停热键，窗口开着也能截图。
+- **剪贴板多表示**：同时写入 PNG、真实文件引用（`public.file-url`）与压缩 TIFF，复制后回读校验；若图像被远程控制 / 剪贴板同步工具覆盖成空文件占位，会提示改用保存 PNG。
 - **四种标注工具**：画笔、箭头、矩形框选、文字；选中态高亮，单键 `P` / `A` / `R` / `T` 切换。
 - **可靠的手势状态机**：按下定起点、拖拽实时预览方向与尺寸、松开完成绘制；工具在 `mouseDown` 时锁定，拖拽中切换工具只丢弃在途笔画，不会误提交或触发其他工具；可连续添加多个标注。
 - **毛玻璃编辑器**：`NSVisualEffectView` 圆角面板 + 截图卡片 + 两行胶囊工具栏，自适应深浅色。
@@ -79,7 +81,7 @@ cd <仓库目录>
 
 ```bash
 BIN="build/QuickShot 标注版.app/Contents/MacOS/QuickShot"
-$BIN --selftest                                   # 40 项自检（含手势状态机）
+$BIN --selftest                                   # 55 项自检（含手势状态机、菜单快捷键、剪贴板）
 $BIN --diagnose-permission                        # 归因快照
 $BIN --check-permission                           # 仅代表 CLI 归因，勿用于判断 GUI 权限
 $BIN --capture full                               # CLI 身份真实截图
@@ -90,6 +92,8 @@ $BIN --demo-canvas --out /tmp/canvas.png          # 画布离屏渲染
 $BIN --demo-gestures --out /tmp/gestures.png      # 三种拖拽手势产物离屏渲染
 $BIN --gesture-window                             # 真实窗口内回放 down/move/up 手势
 $BIN --demo-window                                # 直接打开窗口核对外观
+$BIN --demo-menu                                  # 弹出菜单栏菜单，核对快捷键显示
+$BIN --demo-settings                              # 打开设置窗口，日志查看热键是否仍注册
 ```
 
 `--demo-session` 走的是与菜单栏应用相同的 `AnnotationSession` 路径，用于无辅助功能权限时验证绘制与三个出口。详细测试记录见 `TESTING.md`。
@@ -102,10 +106,11 @@ $BIN --demo-window                                # 直接打开窗口核对外�
 
 ## 版本信息
 
-当前版本 **v1.1.0**（`CFBundleShortVersionString` 1.1.0，`CFBundleVersion` 110）。版本演进与修复记录见 `CHANGELOG.md`。
+当前版本 **v1.1.1**（`CFBundleShortVersionString` 1.1.1，`CFBundleVersion` 111）。版本演进与修复记录见 `CHANGELOG.md`。
 
 ## 已知边界
 
 - 系统 `screencapture` 的选区遮罩与标注窗口是两个窗口，只能做到「选区结束无中间步骤立即弹出」，做不到在同一遮罩上直接绘制；要真正同遮罩需自绘选区引擎 + ScreenCaptureKit，属重构。
-- 窗口内鼠标点击与键盘事件需辅助功能权限才能自动模拟；绘制逻辑与会话出口已用离屏渲染、手势状态机自检与 `--demo-session` 验证，真实点按仍需人工验收。
+- 菜单打开、设置窗口打开时的快捷键已用 CGEvent 注入实测；真实鼠标点按绘制仍需人工验收。
+- 第三方剪贴板同步 / 远程控制软件可能在复制后改写剪贴板。QuickShot 会检测并提示，但无法阻止对方行为；遇到这种情况用「保存 PNG」发送文件，或暂时关闭对方的剪贴板同步。
 - 未做多显示器、全屏应用上层标注测试。

@@ -53,6 +53,14 @@ enum CLI {
             // a real screenshot of the repaired interactions.
             gestureWindow()
             return true
+        case "--demo-menu":
+            // Boots the real app and pops the status menu, so the shortcut
+            // labels can be compared with the user's current preferences.
+            return false
+        case "--demo-settings":
+            // Boots the real app and opens the settings window; the log shows
+            // whether global hotkeys survive it.
+            return false
         case "--demo-session":
             // Real capture → session editor, exercising the live app path.
             demoSession()

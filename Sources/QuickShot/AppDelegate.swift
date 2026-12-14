@@ -19,19 +19,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.registerHotKeys()
         }
 
-        settingsController.onOpen = {
-            // Release global hotkeys so the recorder can capture them.
-            HotKeyManager.shared.setPaused(true)
+        // Hotkeys stay live while the settings window is merely open: the user
+        // can still capture without closing it. They are released only while a
+        // recorder field is actually listening for a new combination.
+        settingsController.onRecordingChange = { [weak self] recording in
+            HotKeyManager.shared.setPaused(recording)
+            if !recording { self?.reapplyHotKeys(showAlert: false) }
         }
         settingsController.onClosed = { [weak self] in
             HotKeyManager.shared.setPaused(false)
-            guard let self else { return }
-            let failures = self.registerHotKeys()
-            if !failures.isEmpty { self.presentHotKeyConflicts(failures) }
+            self?.reapplyHotKeys(showAlert: true)
         }
 
         buildStatusItem()
         buildMenu()
+        refreshMenuHotKeyLabels()
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         Diagnostics.log("launch QuickShot \(version) on \(ProcessInfo.processInfo.operatingSystemVersionString)")
@@ -55,6 +57,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             self?.checkPermissionOnFirstRun()
+        }
+
+        // Diagnostic-only: pops the status menu for a visual check of the
+        // shortcut labels against the current preferences.
+        if CommandLine.arguments.contains("--demo-menu") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                self?.statusItem.button?.performClick(nil)
+            }
+        }
+
+        // Diagnostic-only: verifies that opening the settings window no longer
+        // kills the global hotkeys (they are released only while recording).
+        if CommandLine.arguments.contains("--demo-settings") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                Diagnostics.log("before settings: \(HotKeyManager.shared.statusDescription)")
+                self?.openSettings()
+                Diagnostics.log("settings open: \(HotKeyManager.shared.statusDescription)")
+            }
         }
 
         // Diagnostic-only: creates /tmp/qs_probe_gui to make a GUI-attributed
@@ -164,14 +184,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func captureItem(title: String, action: Selector, combo: HotKeyCombo, tag: Int) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: Self.keyEquivalentCharacter(combo))
-        item.keyEquivalentModifierMask = Self.modifierFlags(combo.carbonModifiers)
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: combo.menuKeyEquivalent)
+        item.keyEquivalentModifierMask = combo.menuModifierFlags
         item.target = self
         item.tag = tag
         return item
     }
 
+    /// Menu titles / key equivalents must follow the preferences, not the
+    /// values captured at launch. Called on every menu open and after every
+    /// hotkey change, so the displayed shortcut is always the active one.
+    private func refreshMenuHotKeyLabels() {
+        let bindings: [(tag: Int, title: String, combo: HotKeyCombo)] = [
+            (1, "区域截图", prefs.regionHotKey),
+            (2, "窗口截图", prefs.windowHotKey),
+            (3, "全屏截图", prefs.fullScreenHotKey)
+        ]
+        for item in menu.items {
+            guard let entry = bindings.first(where: { $0.tag == item.tag }) else { continue }
+            Self.applyHotKey(entry.combo, title: entry.title, to: item)
+        }
+    }
+
+    /// Single source of truth for how a capture menu item shows its shortcut.
+    /// Kept static and side-effect free so the self-test can verify it.
+    static func applyHotKey(_ combo: HotKeyCombo, title: String, to item: NSMenuItem) {
+        item.keyEquivalent = combo.menuKeyEquivalent
+        item.keyEquivalentModifierMask = combo.menuModifierFlags
+        // Keys without a key equivalent (F-keys, arrows) still need to be
+        // visible in the menu, so they are appended to the title.
+        item.title = combo.menuKeyEquivalent.isEmpty
+            ? "\(title)（\(combo.displayString)）"
+            : title
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
+        refreshMenuHotKeyLabels()
+        installMenuKeyMonitor()
+
         let capturing = CaptureService.shared.isCapturing
         for item in menu.items where (1...3).contains(item.tag) {
             item.isEnabled = !capturing
@@ -186,11 +236,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    func menuDidClose(_ menu: NSMenu) {
+        if let monitor = menuKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            menuKeyMonitor = nil
+        }
+    }
+
     // MARK: - Hotkeys
+
+    /// Carbon hotkey events are not delivered while a menu is tracking, so a
+    /// local monitor covers the "menu is open, press the shortcut" case for
+    /// every key — including F-keys that have no NSMenuItem key equivalent.
+    private var menuKeyMonitor: Any?
+
+    private func installMenuKeyMonitor() {
+        guard menuKeyMonitor == nil else { return }
+        menuKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            let bindings: [(HotKeyCombo, CaptureMode)] = [
+                (self.prefs.regionHotKey, .region),
+                (self.prefs.windowHotKey, .window),
+                (self.prefs.fullScreenHotKey, .fullScreen)
+            ]
+            for (combo, mode) in bindings where combo.matches(event) {
+                Diagnostics.log("hotkey from open menu: \(mode.displayName) \(combo.displayString)")
+                self.menu.cancelTracking()
+                self.performCapture(mode)
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func reapplyHotKeys(showAlert: Bool) {
+        let failures = registerHotKeys()
+        if showAlert, !failures.isEmpty { presentHotKeyConflicts(failures) }
+    }
 
     @discardableResult
     private func registerHotKeys() -> [HotKeyManager.Failure] {
         HotKeyManager.shared.unregisterAll()
+        refreshMenuHotKeyLabels()
         var failures: [HotKeyManager.Failure] = []
 
         let bindings: [(HotKeyCombo, CaptureMode)] = [
@@ -252,7 +339,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() {
         settingsController.show { [weak self] in
-            self?.probeHotKeys() ?? []
+            guard let self else { return [] }
+            // While recording, only probe: registering would steal the keys
+            // the recorder is listening for. Otherwise apply immediately.
+            if self.settingsController.isRecording { return self.probeHotKeys() }
+            return self.registerHotKeys()
         }
     }
 
@@ -370,19 +461,4 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.runModal()
     }
 
-    // MARK: - Helpers
-
-    private static func modifierFlags(_ carbon: UInt32) -> NSEvent.ModifierFlags {
-        var flags: NSEvent.ModifierFlags = []
-        if carbon & UInt32(controlKey) != 0 { flags.insert(.control) }
-        if carbon & UInt32(optionKey) != 0 { flags.insert(.option) }
-        if carbon & UInt32(shiftKey) != 0 { flags.insert(.shift) }
-        if carbon & UInt32(cmdKey) != 0 { flags.insert(.command) }
-        return flags
-    }
-
-    private static func keyEquivalentCharacter(_ combo: HotKeyCombo) -> String {
-        guard let name = KeyNames.name(for: UInt16(combo.keyCode)), name.count == 1 else { return "" }
-        return name.lowercased()
-    }
 }

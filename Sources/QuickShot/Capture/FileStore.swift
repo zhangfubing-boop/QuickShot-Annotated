@@ -31,6 +31,24 @@ final class FileStore {
         supportDirectory.appendingPathComponent("captures", isDirectory: true)
     }
 
+    /// Stable PNG referenced by the clipboard's `public.file-url` entry.
+    /// Overwritten on each copy, never deleted while it may still be pasted.
+    var clipboardFileURL: URL {
+        supportDirectory
+            .appendingPathComponent("clipboard", isDirectory: true)
+            .appendingPathComponent("QuickShot-Clipboard.png")
+    }
+
+    /// Materialises the copied image so clipboard-sync tools that only
+    /// understand file references receive real bytes instead of an empty file.
+    @discardableResult
+    func writeClipboardCopy(pngData: Data) throws -> URL {
+        let url = clipboardFileURL
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try pngData.write(to: url, options: .atomic)
+        return url
+    }
+
     /// Unique destination for one screenshot run. Using a fresh path per capture
     /// guarantees a stale file can never be mistaken for a new capture.
     func makeCaptureTarget() throws -> URL {

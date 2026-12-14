@@ -84,6 +84,12 @@ final class HotKeyManager {
     }
 
 
+    /// Diagnostic snapshot: proves whether global hotkeys are actually
+    /// registered while a window / menu is open.
+    var statusDescription: String {
+        "paused=\(isPaused) registered=\(registrations.count)"
+    }
+
     // MARK: - Carbon glue
 
     fileprivate func dispatch(id: UInt32) {

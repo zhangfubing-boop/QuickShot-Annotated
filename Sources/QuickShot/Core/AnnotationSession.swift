@@ -59,6 +59,26 @@ final class AnnotationSession {
         editor.open(pngData: pngData, defaultTool: Preferences.shared.defaultAnnotationTool)
     }
 
+    /// Clipboard-sync / remote-desktop tools can replace the image with their
+    /// own placeholder file right after a successful copy (observed: UU Remote
+    /// rewrites the pasteboard to a 0-byte file URL). The write itself is fine,
+    /// so verify shortly afterwards and say so instead of leaving the user with
+    /// an "empty file" on the receiving side.
+    private func watchClipboardAfterCopy() {
+        let changeCount = NSPasteboard.general.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            let pasteboard = NSPasteboard.general
+            guard pasteboard.data(forType: .png) == nil,
+                  pasteboard.data(forType: .tiff) == nil else { return }
+            let types = pasteboard.types?.map { $0.rawValue }.joined(separator: ",") ?? "none"
+            Diagnostics.log("clipboard image lost after copy: changeCount \(changeCount)->\(pasteboard.changeCount) types=\(types)")
+            ToastController.shared.show(
+                "图片被其他剪贴板工具覆盖，可能收到空文件；请改用「保存 PNG」，或关闭远程控制的剪贴板同步",
+                symbol: "exclamationmark.triangle.fill"
+            )
+        }
+    }
+
     /// Single output decision point. Returns whether the editor may close.
     private func handle(_ action: AnnotationAction) -> Bool {
         switch action {
@@ -67,6 +87,7 @@ final class AnnotationSession {
             try? data.write(to: FileStore.shared.stagingURL, options: .atomic)
             ToastController.shared.show(outcome.message, symbol: outcome.symbol)
             Diagnostics.log("session ended: copy clipboard=\(outcome.copied)")
+            if outcome.copied { watchClipboardAfterCopy() }
             return outcome.copied // failed clipboard keeps the window open
 
         case .save(let data):
